@@ -20,6 +20,7 @@ import {
   withServerRpc,
 } from "./serverRpc.ts";
 
+const TOKEN_ENV = "T3CODE_THREAD_TOKEN";
 const decodeThreadId = Schema.decodeUnknownEffect(ThreadId);
 const decodeProjectId = Schema.decodeUnknownEffect(ProjectId);
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -62,6 +63,12 @@ export const threadMoveCommand = Command.make("move", {
     Flag.optional,
   ),
   json: Flag.Boolean("json").pipe(Flag.withDescription("Print JSON."), Flag.withDefault(false)),
+  origin: Flag.String("origin").pipe(
+    Flag.withDescription(
+      `Server the thread is on, e.g. https://host:3773. Reads a bearer token with orchestration scopes from ${TOKEN_ENV}. Defaults to the server running on this machine.`,
+    ),
+    Flag.optional,
+  ),
 }).pipe(
   Command.withDescription(
     "Move an idle thread, with its uncommitted work, to a linked environment. Exits 0 once it arrived.",
@@ -70,8 +77,8 @@ export const threadMoveCommand = Command.make("move", {
     withServerRpc(
       {
         baseDir: flags.baseDir,
-        origin: Option.none(),
-        tokenEnv: "",
+        origin: flags.origin,
+        tokenEnv: TOKEN_ENV,
         scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
         label: "t3 thread move",
       },
