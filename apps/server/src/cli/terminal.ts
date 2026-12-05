@@ -2,114 +2,32 @@ import {
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
   chunkTerminalWrite,
-  EnvironmentHttpApi,
-  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
-  ORCHESTRATION_PROTOCOL_VERSION,
   WS_METHODS,
-  WsRpcGroup,
   type TerminalAttachStreamEvent,
   type TerminalSummary,
 } from "@t3tools/contracts";
-import {
-  joinSocketFrameParts,
-  SOCKET_FRAME_PARTS_QUERY_PARAM,
-} from "@t3tools/shared/socketFrameParts";
-import * as NodeSocket from "@effect/platform-node/NodeSocket";
-import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
-import * as Redacted from "effect/Redacted";
-import * as References from "effect/References";
-import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import * as HttpApiClient from "effect/http-api/HttpApiClient";
-import * as RpcClient from "effect/rpc/RpcClient";
-import * as RpcSerialization from "effect/rpc/RpcSerialization";
-import * as Socket from "effect/socket/Socket";
+import { Argument, Command, Flag } from "effect/cli";
 import { StringDecoder } from "node:string_decoder";
 
-import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
-import * as ServerConfig from "../config.ts";
-import { readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
-import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import { projectLocationFlags } from "./config.ts";
+import {
+  describeCause,
+  reportServerRpcErrors,
+  ServerRpcCliError,
+  withServerRpc,
+  type ServerRpcClient,
+} from "./serverRpc.ts";
 
 /** Ctrl-] leaves the terminal running and ends this client, as in telnet. */
 const DETACH_BYTE = 0x1d;
 const CLEAR_SCREEN = "\x1b[H\x1b[2J\x1b[3J";
 const TOKEN_ENV = "T3CODE_TERMINAL_TOKEN";
-
-export class TerminalCliError extends Schema.TaggedError<TerminalCliError>()("TerminalCliError", {
-  detail: Schema.String,
-}) {
-  override readonly [Runtime.errorReported] = false;
-  override get message(): string {
-    return this.detail;
-  }
-}
-
-const isTerminalCliError = Schema.is(TerminalCliError);
-
-const reportTerminalErrors = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  effect.pipe(
-    Effect.tapError((error) =>
-      isTerminalCliError(error) ? Console.error(error.message) : Effect.void,
-    ),
-  );
-
-interface TerminalEndpoint {
-  readonly origin: string;
-  readonly token: string;
-}
-
-/** Opens one RPC socket the way remote clients do: bearer token, then a short-lived RPC ticket. */
-const connectTerminalClient = Effect.fn("cli.terminal.connect")(function* (
-  endpoint: TerminalEndpoint,
-) {
-  const http = yield* HttpApiClient.make(EnvironmentHttpApi, { baseUrl: endpoint.origin }).pipe(
-    Effect.provide(FetchHttpClient.layer),
-  );
-  const issued = yield* http.auth
-    .webSocketTicketFor({
-      params: { use: "rpc" },
-      headers: { authorization: `Bearer ${endpoint.token}` },
-    })
-    .pipe(
-      Effect.mapError(
-        (cause) =>
-          new TerminalCliError({
-            detail: `Could not sign in to the T3 Code server at ${endpoint.origin}: ${String(cause)}`,
-          }),
-      ),
-    );
-  const url = new URL("/ws", endpoint.origin);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  url.searchParams.set("wsTicket", Redacted.value(issued.ticket));
-  url.searchParams.set(ORCHESTRATION_PROTOCOL_QUERY_PARAM, String(ORCHESTRATION_PROTOCOL_VERSION));
-  url.searchParams.set(SOCKET_FRAME_PARTS_QUERY_PARAM, "1");
-
-  const layerSocket = Layer.effect(
-    Socket.Socket,
-    Effect.map(Effect.service(Socket.Socket), joinSocketFrameParts),
-  ).pipe(
-    Layer.provide(Socket.layerWebSocket(url.toString())),
-    Layer.provide(NodeSocket.layerWebSocketConstructor),
-  );
-  const layerProtocol = Layer.effect(
-    RpcClient.Protocol,
-    RpcClient.makeProtocolSocket({ retryTransientErrors: false }),
-  ).pipe(Layer.provide(Layer.mergeAll(layerSocket, RpcSerialization.layerJson)));
-  const protocol = yield* Layer.build(layerProtocol);
-  return yield* RpcClient.make(WsRpcGroup).pipe(Effect.provide(protocol));
-});
-
-type TerminalClient = Effect.Success<ReturnType<typeof connectTerminalClient>>;
 
 const originFlag = Flag.String("origin").pipe(
   Flag.withDescription(
@@ -120,59 +38,19 @@ const originFlag = Flag.String("origin").pipe(
 
 const terminalFlags = { ...projectLocationFlags, origin: originFlag } as const;
 
-/**
- * Remote: the caller's token. Local: a session this machine's owner issues for the
- * duration of the command, holding only terminal scopes, revoked when the command ends.
- */
-const withTerminalClient = Effect.fn("cli.terminal.withTerminalClient")(function* <A, E, R>(
+const withTerminalClient = <A, E, R>(
   flags: { readonly baseDir: Option.Option<string>; readonly origin: Option.Option<string> },
-  run: (client: TerminalClient) => Effect.Effect<A, E, R>,
-) {
-  if (Option.isSome(flags.origin)) {
-    const token = yield* Config.Redacted(TOKEN_ENV).pipe(
-      Effect.mapError(
-        () => new TerminalCliError({ detail: `--origin needs a bearer token in ${TOKEN_ENV}.` }),
-      ),
-    );
-    return yield* connectTerminalClient({
-      origin: flags.origin.value,
-      token: Redacted.value(token),
-    }).pipe(Effect.flatMap(run), Effect.scoped);
-  }
-  const logLevel = yield* GlobalFlag.LogLevel;
-  const config = yield* resolveCliAuthConfig(flags, logLevel);
-  return yield* Effect.gen(function* () {
-    const runtimeState = yield* readPersistedServerRuntimeState(config.serverRuntimeStatePath);
-    if (Option.isNone(runtimeState)) {
-      return yield* new TerminalCliError({
-        detail: `No running T3 Code server uses ${config.baseDir}. Start T3 Code, then retry.`,
-      });
-    }
-    const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
-    const session = yield* Effect.acquireRelease(
-      environmentAuth.issueSession({
-        scopes: [AuthTerminalReadScope, AuthTerminalOperateScope],
-        subject: "cli",
-        label: "t3 terminal",
-      }),
-      ({ sessionId }) =>
-        environmentAuth.revokeSession(sessionId).pipe(Effect.ignore({ log: true })),
-    );
-    const client = yield* connectTerminalClient({
-      origin: runtimeState.value.origin,
-      token: session.token,
-    });
-    return yield* run(client);
-  }).pipe(
-    Effect.scoped,
-    Effect.provide(
-      EnvironmentAuth.layerRuntime.pipe(
-        Layer.provide(ServerConfig.layer(config)),
-        Layer.provide(Layer.succeed(References.MinimumLogLevel, config.logLevel)),
-      ),
-    ),
+  run: (client: ServerRpcClient) => Effect.Effect<A, E, R>,
+) =>
+  withServerRpc(
+    {
+      ...flags,
+      tokenEnv: TOKEN_ENV,
+      scopes: [AuthTerminalReadScope, AuthTerminalOperateScope],
+      label: "t3 terminal",
+    },
+    run,
   );
-});
 
 const jsonFlag = Flag.Boolean("json").pipe(
   Flag.withDescription("Print JSON."),
@@ -209,7 +87,7 @@ const terminalListCommand = Command.make("list", { ...terminalFlags, json: jsonF
               });
         }),
       ),
-    ).pipe(reportTerminalErrors),
+    ).pipe(reportServerRpcErrors),
   ),
 );
 
@@ -239,14 +117,14 @@ const makeEchoTimer = () => {
 type AttachOutcome = "detached" | "closed" | "hangup";
 
 const attachToTerminal = Effect.fn("cli.terminal.attach")(function* (
-  client: TerminalClient,
+  client: ServerRpcClient,
   target: { readonly threadId: string; readonly terminalId: string },
   measure: boolean,
 ) {
   const stdin = process.stdin;
   const stdout = process.stdout;
   if (!stdin.isTTY || !stdout.isTTY) {
-    return yield* new TerminalCliError({ detail: "t3 terminal attach needs a terminal." });
+    return yield* new ServerRpcCliError({ detail: "t3 terminal attach needs a terminal." });
   }
   const echo = makeEchoTimer();
 
@@ -297,10 +175,8 @@ const attachToTerminal = Effect.fn("cli.terminal.attach")(function* (
     Effect.map(Option.getOrElse((): AttachOutcome => "closed")),
     Effect.mapError(
       (cause) =>
-        new TerminalCliError({
-          detail: `Terminal ${target.threadId}/${target.terminalId}: ${
-            Predicate.hasProperty(cause, "message") ? String(cause.message) : String(cause)
-          }`,
+        new ServerRpcCliError({
+          detail: `Terminal ${target.threadId}/${target.terminalId}: ${describeCause(cause)}`,
         }),
     ),
   );
@@ -395,7 +271,7 @@ const terminalAttachCommand = Command.make("attach", {
         { threadId: flags.thread, terminalId: flags.terminal },
         flags.measure,
       ),
-    ).pipe(reportTerminalErrors),
+    ).pipe(reportServerRpcErrors),
   ),
 );
 
