@@ -15,10 +15,13 @@ const REPLY_PATTERN = new RegExp(
     "\\x1b\\[\\??[0-9;]+\\$y", // DECRQM
     "\\x1b\\[\\?[0-9]+u", // kitty keyboard flags
     "\\x1b\\[\\?[0-9;]+n", // private DSR, e.g. the color scheme report
-    "\\x1b\\[[0-9]+;[0-9]+;[0-9]+t", // window size reports
+    "\\x1b\\[[03]n", // DSR status: terminal OK or not
+    "\\x1b\\[[0-9]+(?:;[0-9]+)*t", // window reports, and in-band resize (mode 2048, CSI 48;…t)
+    "\\x1b\\[\\?[0-9]+;[0-9]+(?:;[0-9]+)?R", // DECXCPR: cursor position with ?
     "\\x1b\\[([0-9]+);([0-9]+)R", // cursor position report, see below
     "\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)", // OSC answers, terminated
     "\\x1bP[^\\x1b]*\\x1b\\\\", // DCS answers (XTVERSION, DECRQSS), terminated
+    "\\x1b_G[^\\x1b]*\\x1b\\\\", // kitty graphics answers, terminated
   ].join("|"),
   "g",
 );

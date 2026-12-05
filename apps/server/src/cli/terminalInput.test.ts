@@ -20,6 +20,11 @@ describe("splitTerminalReplies", () => {
       "\x1b]11;rgb:0000/0000/0000\x1b\\",
       "\x1b]10;rgb:ffff/ffff/ffff\x07",
       "\x1bP>|ghostty 1.2\x1b\\",
+      "\x1b[0n",
+      "\x1b[48;30;100;600;1000t",
+      "\x1b[1t",
+      "\x1b[?24;80;1R",
+      "\x1b_Gi=31;OK\x1b\\",
     ]) {
       expect(splitTerminalReplies(answer)).toEqual([{ data: answer, reply: true }]);
     }
@@ -34,6 +39,8 @@ describe("splitTerminalReplies", () => {
       "\x1b[1;2R", // shift-F3 in xterm's encoding
       "\x1bP", // alt-shift-p
       "\x1b]", // alt-]
+      "\x1b_", // alt-_
+      "\x1b[2n", // not a status answer
       "\x1b[200~pasted\x1b[201~",
     ]) {
       expect(splitTerminalReplies(keys)).toEqual([{ data: keys, reply: false }]);
