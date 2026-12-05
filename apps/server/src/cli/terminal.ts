@@ -16,6 +16,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import { StringDecoder } from "node:string_decoder";
 
 import { projectLocationFlags } from "./config.ts";
+import { splitTerminalReplies } from "./terminalReplies.ts";
 import {
   describeCause,
   reportServerRpcErrors,
@@ -202,10 +203,12 @@ const attachToTerminal = Effect.fn("cli.terminal.attach")(function* (
       const detachAt = chunk.indexOf(DETACH_BYTE);
       const text = decoder.write(detachAt < 0 ? chunk : chunk.subarray(0, detachAt));
       const writes = Effect.forEach(
-        text.length === 0 ? [] : chunkTerminalWrite(text),
-        (data) => {
-          echo.sent();
-          return client[WS_METHODS.terminalWrite]({ ...target, data });
+        splitTerminalReplies(text).flatMap(({ data, reply }) =>
+          chunkTerminalWrite(data).map((part) => ({ data: part, reply })),
+        ),
+        ({ data, reply }) => {
+          if (!reply) echo.sent();
+          return client[WS_METHODS.terminalWrite]({ ...target, data, ...(reply ? { reply } : {}) });
         },
         { discard: true },
       );
