@@ -16,7 +16,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import { StringDecoder } from "node:string_decoder";
 
 import { projectLocationFlags } from "./config.ts";
-import { splitTerminalReplies } from "./terminalReplies.ts";
+import { findDetach, splitTerminalReplies } from "./terminalInput.ts";
 import {
   describeCause,
   reportServerRpcErrors,
@@ -25,8 +25,6 @@ import {
   type ServerRpcClient,
 } from "./serverRpc.ts";
 
-/** Ctrl-] leaves the terminal running and ends this client, as in telnet. */
-const DETACH_BYTE = 0x1d;
 const CLEAR_SCREEN = "\x1b[H\x1b[2J\x1b[3J";
 const TOKEN_ENV = "T3CODE_TERMINAL_TOKEN";
 
@@ -200,8 +198,9 @@ const attachToTerminal = Effect.fn("cli.terminal.attach")(function* (
   const decoder = new StringDecoder("utf8");
   const input = inputChunks.pipe(
     Stream.mapEffect((chunk) => {
-      const detachAt = chunk.indexOf(DETACH_BYTE);
-      const text = decoder.write(detachAt < 0 ? chunk : chunk.subarray(0, detachAt));
+      const decoded = decoder.write(chunk);
+      const detachAt = findDetach(decoded);
+      const text = detachAt < 0 ? decoded : decoded.slice(0, detachAt);
       const writes = Effect.forEach(
         splitTerminalReplies(text).flatMap(({ data, reply }) =>
           chunkTerminalWrite(data).map((part) => ({ data: part, reply })),

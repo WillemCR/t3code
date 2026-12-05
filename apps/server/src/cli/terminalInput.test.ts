@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { splitTerminalReplies } from "./terminalReplies.ts";
+import { findDetach, splitTerminalReplies } from "./terminalInput.ts";
 
 const replies = (input: string) =>
   splitTerminalReplies(input)
@@ -52,5 +52,28 @@ describe("splitTerminalReplies", () => {
   it("returns nothing for nothing", () => {
     expect(splitTerminalReplies("")).toEqual([]);
     expect(replies("plain")).toEqual([]);
+  });
+});
+
+describe("findDetach", () => {
+  it("finds Ctrl-] as a byte and in the kitty keyboard protocol", () => {
+    expect(findDetach("ab\x1d")).toBe(2);
+    expect(findDetach("ab\x1b[93;5u")).toBe(2);
+    expect(findDetach("\x1b[93;5:1u")).toBe(0); // press, with event types reported
+    expect(findDetach("\x1b[93;69u")).toBe(0); // caps lock on
+    expect(findDetach("\x1b[93;5;29u")).toBe(0); // with associated text
+  });
+
+  it("ignores other keys and other modifiers", () => {
+    expect(findDetach("plain")).toBe(-1);
+    expect(findDetach("\x1b[93u")).toBe(-1); // ] alone
+    expect(findDetach("\x1b[93;7u")).toBe(-1); // ctrl-alt-]
+    expect(findDetach("\x1b[93;5:3u")).toBe(-1); // release
+    expect(findDetach("\x1b[193;5u")).toBe(-1);
+  });
+
+  it("returns the earliest of both forms", () => {
+    expect(findDetach("x\x1b[93;5uy\x1d")).toBe(1);
+    expect(findDetach("x\x1dy\x1b[93;5u")).toBe(1);
   });
 });

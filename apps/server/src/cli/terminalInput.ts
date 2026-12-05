@@ -42,3 +42,25 @@ export const splitTerminalReplies = (input: string): ReadonlyArray<InputSegment>
   if (typedFrom < input.length) segments.push({ data: input.slice(typedFrom), reply: false });
   return segments;
 };
+
+/** Ctrl-] leaves the terminal running and ends this client, as in telnet. */
+const DETACH = "\x1d";
+// With the kitty keyboard protocol on, Ctrl-] arrives as CSI 93 ; <modifiers>[:event] [; text] u.
+const KITTY_KEY_93 = /\x1b\[93(?::[0-9]*)*;([0-9]+)(?::([0-9]+))?(?:;[0-9:]*)?u/g;
+const KITTY_CTRL = 4;
+const KITTY_LOCKS = 64 | 128;
+const KITTY_RELEASE = "3";
+
+/** Where the first Ctrl-] starts in `input`, legacy or kitty-encoded, or -1. */
+export const findDetach = (input: string): number => {
+  let first = input.indexOf(DETACH);
+  for (const match of input.matchAll(KITTY_KEY_93)) {
+    if (first >= 0 && match.index > first) break;
+    const modifiers = Number(match[1]) - 1;
+    if ((modifiers & ~KITTY_LOCKS) === KITTY_CTRL && match[2] !== KITTY_RELEASE) {
+      first = match.index;
+      break;
+    }
+  }
+  return first;
+};
